@@ -43,6 +43,18 @@
         <p class="small">
           В режиме добавления — клик по схеме. В обычном — переход по ссылке.
         </p>
+        <div class="button-style-options">
+          <p class="option-label">Цвет новых камер</p>
+          <div id="buttonColorPalette" class="color-palette" role="group" aria-label="Цвет новых камер"></div>
+          <p class="small">Цвет уже установленной камеры меняется через меню правой кнопки мыши.</p>
+        </div>
+        <label class="direction-switch">
+          <span>Выбирать направление мышью</span>
+          <input type="checkbox" id="mouseDirectionToggle" role="switch" />
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+        <p class="small">После установки точки наведите курсор в сторону камеры и щёлкните, чтобы задать направление. Esc отменяет выбор.</p>
+        <p id="directionPickerStatus" class="search-status" role="status" aria-live="polite"></p>
       </section>
 
       <section class="panel">
@@ -128,9 +140,17 @@
   </div>
 
   <div id="markerContextMenu" class="context-menu">
-    <button class="context-menu-item" data-action="edit-link">Изменить ссылку</button>
-    <button class="context-menu-item" data-action="edit-direction">Изменить наклон</button>
-    <button class="context-menu-item context-menu-item-danger" data-action="delete">Удалить точку</button>
+    <div class="context-menu-actions">
+      <button class="context-menu-item" data-action="edit-link">Изменить ссылку</button>
+      <button class="context-menu-item" data-action="edit-direction">Изменить направление</button>
+      <button class="context-menu-item" data-action="edit-color">Изменить цвет</button>
+      <button class="context-menu-item context-menu-item-danger" data-action="delete">Удалить точку</button>
+    </div>
+    <div id="markerColorPalette" class="context-menu-palette" role="group" aria-label="Цвет камеры">
+      <p>Цвет камеры</p>
+      <div id="markerColorSwatches" class="color-palette"></div>
+      <button class="context-menu-item" data-action="back-to-menu">Назад</button>
+    </div>
   </div>
 
   <script src="app.js"></script>

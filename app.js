@@ -15,6 +15,10 @@
   const bgSizeEl = document.getElementById("bgSize");
   const zoomLevelEl = document.getElementById("zoomLevel");
   const markerContextMenu = document.getElementById("markerContextMenu");
+  const buttonColorPaletteEl = document.getElementById("buttonColorPalette");
+  const markerColorSwatchesEl = document.getElementById("markerColorSwatches");
+  const mouseDirectionToggleEl = document.getElementById("mouseDirectionToggle");
+  const directionPickerStatusEl = document.getElementById("directionPickerStatus");
   const playerDateInput = document.getElementById("playerDateInput");
   const playerTimeInput = document.getElementById("playerTimeInput");
   const resetPlayerDateBtn = document.getElementById("resetPlayerDateBtn");
@@ -30,6 +34,17 @@
   const ANGLE_PROMPT =
     "Угол наклона (0–359).\n" +
     "0 — вверх-вправо, 90 — вниз-вправо, 180 — вниз-влево, 270 — вверх-влево.";
+  const BUTTON_COLORS = [
+    { name: "Зелёный", value: "#16a34a" },
+    { name: "Синий", value: "#2563eb" },
+    { name: "Голубой", value: "#0891b2" },
+    { name: "Фиолетовый", value: "#9333ea" },
+    { name: "Розовый", value: "#db2777" },
+    { name: "Красный", value: "#dc2626" },
+    { name: "Оранжевый", value: "#ea580c" },
+    { name: "Жёлтый", value: "#ca8a04" },
+  ];
+  const DEFAULT_BUTTON_COLOR = BUTTON_COLORS[0].value;
 
   let scale = 1;
   let addMode = false;
@@ -52,6 +67,9 @@
   let selectedTimeHm = DEFAULT_TIME;
   let lastClickedButtonId = null;
   let searchHighlightedButtonId = null;
+  let selectedButtonColor = DEFAULT_BUTTON_COLOR;
+  let mouseDirectionEnabled = false;
+  let pendingDirection = null;
 
   function clearLastClickedButton() {
     lastClickedButtonId = null;
@@ -349,6 +367,81 @@
     return angle;
   }
 
+  function normalizeButtonColor(value) {
+    const color = String(value || "").toLowerCase();
+    return BUTTON_COLORS.some((option) => option.value === color)
+      ? color
+      : DEFAULT_BUTTON_COLOR;
+  }
+
+  function renderColorPalette(container, selectedColor) {
+    if (!container) return;
+    container.replaceChildren();
+    const selected = normalizeButtonColor(selectedColor);
+    for (const option of BUTTON_COLORS) {
+      const swatch = document.createElement("button");
+      swatch.type = "button";
+      swatch.className = "color-swatch";
+      swatch.dataset.color = option.value;
+      swatch.title = option.name;
+      swatch.setAttribute("aria-label", option.name);
+      swatch.setAttribute("aria-pressed", String(option.value === selected));
+      swatch.style.setProperty("--swatch-color", option.value);
+      container.appendChild(swatch);
+    }
+  }
+
+  function startDirectionSelection(button, isNew) {
+    const angle = typeof button.angle === "number" ? button.angle : 0;
+    pendingDirection = { button, isNew, angle };
+    closeContextMenu();
+    directionPickerStatusEl.textContent =
+      "Наведите курсор от точки в нужную сторону и щёлкните, чтобы зафиксировать направление.";
+    canvasEl.style.cursor = "crosshair";
+    renderButtons();
+  }
+
+  function updateDirectionSelection(event) {
+    if (!pendingDirection || !event) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const pointerX = (event.clientX - rect.left) / scale;
+    const pointerY = (event.clientY - rect.top) / scale;
+    const dx = pointerX - pendingDirection.button.x;
+    const dy = pointerY - pendingDirection.button.y;
+    if (Math.hypot(dx, dy) < 1) return;
+
+    // Preserve the editor's existing convention: 0° points up-right.
+    pendingDirection.angle = normalizeAngle(
+      String((Math.atan2(dy, dx) * 180) / Math.PI + 45),
+      pendingDirection.angle
+    );
+    const preview = canvasEl.querySelector(".map-button-direction-pending");
+    if (preview) {
+      preview.style.setProperty("--angle-deg", `${pendingDirection.angle}deg`);
+    }
+  }
+
+  function finishDirectionSelection(event) {
+    if (!pendingDirection) return false;
+    updateDirectionSelection(event);
+    const selection = pendingDirection;
+    selection.button.angle = selection.angle;
+    if (selection.isNew) buttons.push(selection.button);
+    pendingDirection = null;
+    directionPickerStatusEl.textContent = "Направление выбрано.";
+    canvasEl.style.cursor = addMode ? "crosshair" : "default";
+    renderButtons();
+    return true;
+  }
+
+  function cancelDirectionSelection(message = "Выбор направления отменён.") {
+    if (!pendingDirection) return;
+    pendingDirection = null;
+    directionPickerStatusEl.textContent = message;
+    canvasEl.style.cursor = addMode ? "crosshair" : "default";
+    renderButtons();
+  }
+
   function applyViewTransform() {
     canvasEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
   }
@@ -390,7 +483,7 @@
     addButtonModeBtn.textContent = addMode
       ? "Режим: клик по схеме → новая кнопка"
       : "Режим: добавить кнопку";
-    canvasEl.style.cursor = addMode ? "crosshair" : "default";
+    canvasEl.style.cursor = addMode || pendingDirection ? "crosshair" : "default";
   }
 
   function clearCanvasButtons() {
@@ -419,10 +512,19 @@
       if (btn.id === searchHighlightedButtonId) {
         el.classList.add("map-button-search");
       }
+      if (
+        pendingDirection &&
+        !pendingDirection.isNew &&
+        btn.id === pendingDirection.button.id
+      ) {
+        el.classList.add("map-button-direction-editing");
+      }
+      btn.color = normalizeButtonColor(btn.color);
       el.style.left = `${btn.x}px`;
       el.style.top = `${btn.y}px`;
       el.dataset.id = btn.id;
       el.dataset.editable = "true";
+      el.style.setProperty("--button-color", btn.color);
       el.style.setProperty("--angle-deg", `${btn.angle}deg`);
       const label = btn.label || "Точка";
       el.title = label;
@@ -457,14 +559,18 @@
         if (newLabel === null) return;
         const newUrl = prompt("Ссылка:", btn.url || "");
         if (newUrl === null) return;
+        btn.label = newLabel.trim() || "Точка";
+        btn.url = newUrl.trim();
+        if (mouseDirectionEnabled) {
+          startDirectionSelection(btn, false);
+          return;
+        }
         const currentAngle = typeof btn.angle === "number" ? btn.angle : 0;
         const angleDefault = String(Math.round(currentAngle));
         const newAngleInput = prompt(
           `${ANGLE_PROMPT}\nСейчас: ${angleDefault}`,
           angleDefault
         );
-        btn.label = newLabel.trim() || "Точка";
-        btn.url = newUrl.trim();
         if (newAngleInput !== null) {
           btn.angle = normalizeAngle(newAngleInput, currentAngle);
         }
@@ -472,6 +578,20 @@
       });
 
       canvasEl.appendChild(el);
+    }
+
+    if (pendingDirection) {
+      const preview = document.createElement("div");
+      preview.className = "map-button map-button-direction-pending";
+      preview.setAttribute("aria-hidden", "true");
+      preview.style.left = `${pendingDirection.button.x}px`;
+      preview.style.top = `${pendingDirection.button.y}px`;
+      preview.style.setProperty(
+        "--button-color",
+        normalizeButtonColor(pendingDirection.button.color)
+      );
+      preview.style.setProperty("--angle-deg", `${pendingDirection.angle}deg`);
+      canvasEl.appendChild(preview);
     }
   }
 
@@ -497,17 +617,23 @@
     if (label === null) return;
     const url = prompt("Ссылка:", "https://");
     if (url === null) return;
-    const angleInput = prompt(ANGLE_PROMPT, "0");
-
     const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
-    buttons.push({
+    const button = {
       id,
       x: xOnCanvas,
       y: yOnCanvas,
       label: label.trim() || "Точка",
       url: url.trim(),
-      angle: normalizeAngle(angleInput || "", 0),
-    });
+      angle: 0,
+      color: selectedButtonColor,
+    };
+    if (mouseDirectionEnabled) {
+      startDirectionSelection(button, true);
+      return;
+    }
+    const angleInput = prompt(ANGLE_PROMPT, "0");
+    button.angle = normalizeAngle(angleInput || "", 0);
+    buttons.push(button);
     renderButtons();
   }
 
@@ -547,6 +673,8 @@
     reader.onload = (e) => {
       const dataUrl = e.target.result;
       loadBackgroundFromDataUrl(dataUrl, file.name);
+      if (pendingDirection) cancelDirectionSelection("");
+      directionPickerStatusEl.textContent = "";
       buttons = [];
       clearLastClickedButton();
       clearSearchHighlight();
@@ -606,8 +734,8 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
 .viewport.is-panning{cursor:grabbing;user-select:none}
 .canvas{position:absolute;top:0;left:0;transform-origin:top left;will-change:transform;background-color:#f9fafb;background-size:contain;background-repeat:no-repeat;background-position:top left}
 .map-button{position:absolute;transform:translate(-50%,-50%);width:26px;height:26px;padding:0;border:none;background:transparent;cursor:pointer}
-.map-button::before{content:"";position:absolute;top:50%;left:50%;width:14px;height:14px;border-radius:50%;background:#16a34a;border:1px solid rgba(22,163,74,.8);transform:translate(-50%,-50%)}
-.map-button::after{content:"";position:absolute;top:50%;left:50%;width:20px;height:20px;transform-origin:50% 50%;background:linear-gradient(#16a34a,#16a34a) 0 50%/60% 2px no-repeat,linear-gradient(#16a34a,#16a34a) 50% 0/2px 60% no-repeat;transform:translate(-50%,-50%) rotate(var(--angle-deg,0deg))}
+.map-button::before{content:"";position:absolute;top:50%;left:50%;width:14px;height:14px;border-radius:50%;background:var(--button-color,#16a34a);border:1px solid var(--button-color,#16a34a);transform:translate(-50%,-50%)}
+.map-button::after{content:"";position:absolute;top:50%;left:50%;width:20px;height:20px;transform-origin:50% 50%;background:linear-gradient(var(--button-color,#16a34a),var(--button-color,#16a34a)) 0 50%/60% 2px no-repeat,linear-gradient(var(--button-color,#16a34a),var(--button-color,#16a34a)) 50% 0/2px 60% no-repeat;transform:translate(-50%,-50%) rotate(var(--angle-deg,0deg))}
 .map-button-last-clicked::before{background:#a855f7;border-color:rgba(147,51,234,.9)}
 .map-button-last-clicked::after{background:linear-gradient(#a855f7,#a855f7) 0 50%/60% 2px no-repeat,linear-gradient(#a855f7,#a855f7) 50% 0/2px 60% no-repeat}
 @keyframes searchPulse{0%,100%{box-shadow:0 0 0 2px rgba(220,38,38,.7)}50%{box-shadow:0 0 0 4px rgba(220,38,38,.35)}}
@@ -661,7 +789,7 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
   function centerCanvas(){requestAnimationFrame(function(){var vw=viewport.clientWidth,vh=viewport.clientHeight,cw=canvasWidth*scale,ch=canvasHeight*scale;panX=(vw-cw)/2;panY=(vh-ch)/2;applyViewTransform();});}
   function updatePlayerDateUi(){var has=!!selectedDateYmd;if(playerDateInput)playerDateInput.value=selectedDateYmd||"";if(playerTimeInput){playerTimeInput.disabled=!has;playerTimeInput.value=has?(selectedTimeHm||DEFAULT_TIME):DEFAULT_TIME;}if(playerDateModeLabel)playerDateModeLabel.textContent=has?"Дата архива":"Сейчас";if(playerDateLabel){playerDateLabel.classList.toggle("has-date",has);playerDateLabel.classList.toggle("is-live",!has);}}
   function normalizeAngle(btn){if(typeof btn.angle!=="number"){var base=0;if(btn.direction==="se")base=90;else if(btn.direction==="sw")base=180;else if(btn.direction==="nw")base=270;btn.angle=base;}}
-  function renderButtons(){canvas.querySelectorAll(".map-button").forEach(function(el){el.remove();});buttons.forEach(function(btn){normalizeAngle(btn);var el=document.createElement("button");el.className="map-button";if(btn.id===lastClickedButtonId)el.classList.add("map-button-last-clicked");if(btn.id===searchHighlightedButtonId)el.classList.add("map-button-search");el.style.left=btn.x+"px";el.style.top=btn.y+"px";el.style.setProperty("--angle-deg",(btn.angle||0)+"deg");var label=btn.label||"Точка";el.title=label;el.setAttribute("aria-label",label);el.addEventListener("click",function(e){e.stopPropagation();lastClickedButtonId=btn.id;renderButtons();if(btn.url)window.open(buildOpenUrl(btn.url),"_blank","noopener");});canvas.appendChild(el);});}
+  function renderButtons(){canvas.querySelectorAll(".map-button").forEach(function(el){el.remove();});buttons.forEach(function(btn){normalizeAngle(btn);var el=document.createElement("button");el.className="map-button";if(btn.id===lastClickedButtonId)el.classList.add("map-button-last-clicked");if(btn.id===searchHighlightedButtonId)el.classList.add("map-button-search");el.style.left=btn.x+"px";el.style.top=btn.y+"px";el.style.setProperty("--button-color",/^#[0-9a-f]{6}$/i.test(btn.color||"")?btn.color:"#16a34a");el.style.setProperty("--angle-deg",(btn.angle||0)+"deg");var label=btn.label||"Точка";el.title=label;el.setAttribute("aria-label",label);el.addEventListener("click",function(e){e.stopPropagation();lastClickedButtonId=btn.id;renderButtons();if(btn.url)window.open(buildOpenUrl(btn.url),"_blank","noopener");});canvas.appendChild(el);});}
   canvas.style.width=canvasWidth+"px";canvas.style.height=canvasHeight+"px";canvas.style.backgroundImage="url("+cfg.background.dataUrl+")";
   renderButtons();setScale(scale);centerCanvas();updatePlayerDateUi();
   if(playerDateInput)playerDateInput.addEventListener("change",function(){selectedDateYmd=playerDateInput.value.trim()||null;if(selectedDateYmd)selectedTimeHm=normalizeTimeHms(selectedTimeHm);updatePlayerDateUi();});
@@ -785,6 +913,8 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
       alert("Некорректный конфиг.");
       return;
     }
+    if (pendingDirection) cancelDirectionSelection("");
+    directionPickerStatusEl.textContent = "";
     clearLastClickedButton();
     clearSearchHighlight();
     setSearchStatus("", null);
@@ -868,7 +998,26 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
     });
   }
 
+  buttonColorPaletteEl.addEventListener("click", (e) => {
+    const target = e.target instanceof HTMLElement
+      ? e.target.closest(".color-swatch")
+      : null;
+    if (!target) return;
+    selectedButtonColor = normalizeButtonColor(target.dataset.color);
+    renderColorPalette(buttonColorPaletteEl, selectedButtonColor);
+  });
+
+  mouseDirectionToggleEl.addEventListener("change", () => {
+    mouseDirectionEnabled = mouseDirectionToggleEl.checked;
+    if (!mouseDirectionEnabled && pendingDirection) {
+      cancelDirectionSelection("Выбор мышью выключен.");
+    }
+  });
+
   addButtonModeBtn.addEventListener("click", () => {
+    if (addMode && pendingDirection && pendingDirection.isNew) {
+      cancelDirectionSelection();
+    }
     enterAddMode(!addMode);
   });
 
@@ -888,9 +1037,11 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
   });
 
   canvasEl.addEventListener("click", (e) => {
+    if (finishDirectionSelection(e)) return;
     if (!addMode) return;
     createButtonAt(e);
   });
+  canvasEl.addEventListener("pointermove", updateDirectionSelection);
 
   viewportEl.addEventListener(
     "wheel",
@@ -907,7 +1058,7 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
   function startPan(e) {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (!backgroundDataUrl) return;
-    if (addMode) return;
+    if (addMode || pendingDirection) return;
     const target = e.target;
     if (target instanceof HTMLElement && target.closest(".map-button")) return;
     isPanning = true;
@@ -958,9 +1109,11 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
     const id = target.dataset.id;
     if (!id) return;
     contextMenuTargetId = id;
+    markerContextMenu.classList.remove("show-colors");
+    markerContextMenu.classList.add("visible");
 
     const menuWidth = markerContextMenu.offsetWidth || 180;
-    const menuHeight = markerContextMenu.offsetHeight || 100;
+    const menuHeight = markerContextMenu.offsetHeight || 150;
     let x = e.clientX;
     let y = e.clientY;
 
@@ -969,18 +1122,50 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
 
     markerContextMenu.style.left = `${x}px`;
     markerContextMenu.style.top = `${y}px`;
-    markerContextMenu.classList.add("visible");
   });
 
   function closeContextMenu() {
     markerContextMenu.classList.remove("visible");
+    markerContextMenu.classList.remove("show-colors");
     contextMenuTargetId = null;
   }
 
   markerContextMenu.addEventListener("click", (e) => {
     const target = e.target;
     if (!(target instanceof HTMLElement)) return;
-    const action = target.dataset.action;
+    const swatch = target.closest(".color-swatch");
+    if (swatch && markerColorSwatchesEl.contains(swatch)) {
+      const button = buttons.find((item) => item.id === contextMenuTargetId);
+      if (button) {
+        button.color = normalizeButtonColor(swatch.dataset.color);
+        renderButtons();
+      }
+      closeContextMenu();
+      return;
+    }
+
+    const actionButton = target.closest("[data-action]");
+    const action = actionButton ? actionButton.dataset.action : null;
+    if (action === "edit-color" && contextMenuTargetId) {
+      const button = buttons.find((item) => item.id === contextMenuTargetId);
+      renderColorPalette(
+        markerColorSwatchesEl,
+        button ? button.color : DEFAULT_BUTTON_COLOR
+      );
+      markerContextMenu.classList.add("show-colors");
+      const rect = markerContextMenu.getBoundingClientRect();
+      if (rect.bottom > window.innerHeight - 8) {
+        markerContextMenu.style.top = `${Math.max(8, window.innerHeight - rect.height - 8)}px`;
+      }
+      if (rect.right > window.innerWidth - 8) {
+        markerContextMenu.style.left = `${Math.max(8, window.innerWidth - rect.width - 8)}px`;
+      }
+      return;
+    }
+    if (action === "back-to-menu") {
+      markerContextMenu.classList.remove("show-colors");
+      return;
+    }
     if (!action || !contextMenuTargetId) {
       closeContextMenu();
       return;
@@ -998,6 +1183,10 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
         renderButtons();
       }
     } else if (action === "edit-direction") {
+      if (mouseDirectionEnabled) {
+        startDirectionSelection(btn, false);
+        return;
+      }
       const currentAngle = typeof btn.angle === "number" ? btn.angle : 0;
       const angleDefault = String(Math.round(currentAngle));
       const newAngleInput = prompt(
@@ -1037,11 +1226,19 @@ html,body{margin:0;padding:0;height:100%;font-family:system-ui,-apple-system,"Se
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && markerContextMenu.classList.contains("visible")) {
-      closeContextMenu();
+    if (e.key === "Escape") {
+      if (pendingDirection) {
+        cancelDirectionSelection();
+        return;
+      }
+      if (markerContextMenu.classList.contains("visible")) {
+        closeContextMenu();
+      }
     }
   });
 
+  renderColorPalette(buttonColorPaletteEl, selectedButtonColor);
+  renderColorPalette(markerColorSwatchesEl, DEFAULT_BUTTON_COLOR);
   setCanvasSize(canvasWidth, canvasHeight);
   setScale(1);
   applyViewTransform();
